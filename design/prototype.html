@@ -660,8 +660,7 @@
       .ask1::placeholder {
         color: var(--color-text-3);
       }
-      #dock > .bar.idle:hover,
-      #dock > .bar.idle:focus-within {
+      #dock > .bar.idle:has(.ask1:focus) {
         --w: 400 !important;
       }
       .gearb {
@@ -5712,7 +5711,7 @@
             [
               "bar",
               "Idle",
-              "240 by 42. Widens when pointed at.",
+              "240 by 42. Pointing at it shows Settings, and nothing moves.",
               () => mode("idle"),
             ],
             [
