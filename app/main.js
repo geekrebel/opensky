@@ -1834,6 +1834,27 @@ function progress(text) {
   ui("answering", text);
 }
 let executing;
+// After a picture, the bar comes back while the AI thinks. Not at once: a live
+// model takes a new picture every few hundred milliseconds while you talk, and
+// a quick answer shouldn't make the bar blink.
+let aside, lending;
+function lend(token, inSight) {
+  clearTimeout(lending);
+  aside = undefined;
+  lending = setTimeout(() => {
+    if (token !== epoch) return;
+    const move = inSight();
+    if (move) aside = { token, move };
+  }, 600);
+}
+// Moves it out of sight again before acting or a close-up. Only the request
+// that brought it back can use it.
+async function stepAside() {
+  clearTimeout(lending);
+  const next = aside;
+  aside = undefined;
+  if (next?.token === epoch) await next.move();
+}
 // Count the person's clicks and keys as they come, from the first picture until
 // nothing is running and the microphone is off. A Mac does that itself. Windows forgets a short click that
 // brought another window to the front.
@@ -1936,6 +1957,7 @@ async function screenForInput(signal) {
   return away;
 }
 async function execute(steps, localOnly, resolveStep, checkCapture) {
+  await stepAside();
   checkCapture?.();
   if (windowOnly.active) scopedBatch(steps);
   if (typedDuringVoice()) guard.concurrent = true;
@@ -2457,6 +2479,28 @@ function connect() {
       settled = delay(55);
     }
   }
+  // A model can take seconds, or minutes on this computer, per picture. Bring
+  // back only the bar we hid, without taking focus, so Stop stays in reach.
+  // Before acting or getting a close-up, move it aside again without
+  // replacing the picture the model saw.
+  function inSight() {
+    if (!visibility?.parked || reviewing()) return;
+    const token = epoch;
+    const version = barFocusVersion;
+    visibility.restore();
+    return async () => {
+      const check = () => {
+        if (token !== epoch || bar.isDestroyed() || reviewing())
+          throw Error("Cancelled");
+        if (bar.isFocused() || version !== barFocusVersion)
+          throw Error("Paused · You took control");
+      };
+      check();
+      prepare();
+      await settled;
+      check();
+    };
+  }
   return (live = new Client(key, {
     prepare,
     tr: trace,
@@ -2519,7 +2563,10 @@ function connect() {
         media,
         patchMatches,
       }),
-    zoom: (box, _frame, bound) => bound.zoom(box),
+    zoom: async (box, _frame, bound) => {
+      await stepAside();
+      return bound.zoom(box);
+    },
     point: (text) => guard.point(text, config.language),
     partial: (text) => ui("partial", text),
     numbers: (text) => {
@@ -2550,27 +2597,7 @@ function connect() {
           ),
     missed: () => finish(tr("Didn’t catch that. Try again?"), "missed"),
     preview: () => visibility?.restore(),
-    // A local model can take up to two minutes per picture. Bring back only
-    // the bar we hid, without taking focus. Before acting or getting a close-up,
-    // move it aside again without replacing the picture the model saw.
-    showStop: () => {
-      if (!visibility?.parked || reviewing()) return;
-      const token = epoch;
-      const version = barFocusVersion;
-      visibility.restore();
-      return async () => {
-        const check = () => {
-          if (token !== epoch || bar.isDestroyed() || reviewing())
-            throw Error("Cancelled");
-          if (bar.isFocused() || version !== barFocusVersion)
-            throw Error("Paused · You took control");
-        };
-        check();
-        prepare();
-        await settled;
-        check();
-      };
-    },
+    showStop: inSight,
     error: stop,
     status: (text) => {
       if (text === "Listening…") {
@@ -2587,7 +2614,11 @@ function connect() {
     frame: async (background = false, working = false) => {
       const token = epoch;
       // Keep the sharing indicator and Stop button visible between commands.
-      if (background !== true) prepare();
+      if (background !== true) {
+        clearTimeout(lending);
+        aside = undefined;
+        prepare();
+      }
       await settled;
       if (background !== true) await rested();
       if (token !== epoch || reviewing()) return "";
@@ -2602,9 +2633,9 @@ function connect() {
       };
       if (token === epoch && (background !== true || working))
         guard.saw(frame, hands);
-      return token === epoch && count === reviewCount() && !reviewing()
-        ? frame
-        : "";
+      if (token !== epoch || count !== reviewCount() || reviewing()) return "";
+      if (background !== true) lend(token, inSight);
+      return frame;
     },
     arm,
   }));
